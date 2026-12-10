@@ -1,8 +1,18 @@
-﻿# System Health Monitor 2.2 - Windows
+# System Health Monitor 1.0 - Windows
 # Read-only terminal dashboard. Press Q to quit.
 
 $ErrorActionPreference = 'SilentlyContinue'
-$RefreshSeconds = 2
+$RefreshMilliseconds = 2000  # 2 seconds
+$HighProcessRamPercent = 5.0 
+
+# --- Color Codes (ANSI) ---
+$e = [char]27
+$C_Reset  = "$e[0m"
+$C_Cyan   = "$e[96m"
+$C_Gray   = "$e[90m"
+$C_Green  = "$e[92m"
+$C_Red    = "$e[91m"
+$C_Yellow = "$e[93m"
 
 function Get-FirstNumber([string]$Text, [string]$Pattern) {
     $match = [regex]::Match($Text, $Pattern)
@@ -29,49 +39,12 @@ function Get-WifiInfo {
     return "$ssid ($bandText, $signalText)"
 }
 
-function Get-NetworkLatency {
-    $pingOutput = ping.exe -n 3 -w 700 8.8.8.8 2>$null | Out-String
-    $times = [regex]::Matches($pingOutput, 'time[=<](\d+)\s*ms') | ForEach-Object { [int]$_.Groups[1].Value }
-    $received = $times.Count
-    $loss = [math]::Round((3 - $received) / 3 * 100)
-    if ($received -gt 0) {
-        $avg = [math]::Round(($times | Measure-Object -Average).Average)
-        return "$avg ms ($loss% loss)"
-    }
-    return "Unavailable (100% loss)"
-}
-
 function Get-BatteryInfo {
     $battery = Get-CimInstance -ClassName Win32_Battery
     if (-not $battery) { return 'Not detected' }
     $status = if ($battery.BatteryStatus -eq 2) { 'AC power' } elseif ($battery.BatteryStatus -eq 1) { 'Discharging' } else { 'Power status N/A' }
     $percent = if ($null -ne $battery.EstimatedChargeRemaining) { "$($battery.EstimatedChargeRemaining)%" } else { 'N/A' }
-    $health = 'N/A'
-    try {
-        $full = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity | Measure-Object -Property FullChargedCapacity -Sum).Sum
-        $design = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData | Measure-Object -Property DesignedCapacity -Sum).Sum
-        if ($full -gt 0 -and $design -gt 0) { $health = "$( [math]::Round(($full / $design) * 100) )% capacity" }
-    } catch {}
-    return "$percent ($status) | Health: $health"
-}
-
-function Get-TemperatureInfo {
-    # Windows does not expose CPU/GPU temperatures consistently. If LibreHardwareMonitor
-    # is running with its WMI/LibreHardwareMonitor namespace enabled, use its sensor data.
-    $cpu = $null; $gpu = $null
-    try {
-        $sensors = Get-CimInstance -Namespace root\LibreHardwareMonitor -ClassName Sensor
-        foreach ($sensor in $sensors) {
-            if ($sensor.SensorType -eq 'Temperature') {
-                if (-not $cpu -and $sensor.Name -match 'CPU Package|CPU Core Max|Core Average') { $cpu = [math]::Round($sensor.Value) }
-                if (-not $gpu -and $sensor.Name -match 'GPU Core|GPU Temperature') { $gpu = [math]::Round($sensor.Value) }
-            }
-        }
-    } catch {}
-    if ($null -eq $cpu -and $null -eq $gpu) { return 'N/A (hardware sensor support unavailable)' }
-    $cpuText = if ($null -ne $cpu) { "$cpu°C" } else { 'N/A' }
-    $gpuText = if ($null -ne $gpu) { "$gpu°C" } else { 'N/A' }
-    return "CPU $cpuText / GPU $gpuText"
+    return "$percent ($status)"
 }
 
 function Get-ProcessCpuSnapshot {
@@ -82,20 +55,23 @@ function Get-ProcessCpuSnapshot {
     return $snapshot
 }
 
-function Get-TopCpuProcesses($Before, $After, [double]$Elapsed) {
-    $items = foreach ($p in (Get-Process)) {
-        try {
-            if ($Before.ContainsKey($p.Id) -and $null -ne $p.CPU) {
-                $delta = [double]$p.CPU - [double]$Before[$p.Id]
-                if ($delta -ge 0) {
-                    [pscustomobject]@{ Name=$p.ProcessName; CPU=[math]::Round(($delta / $Elapsed) * 100, 1) }
-                }
+function Get-PrivateWorkingSetByPid {
+    $memory = @{}
+    try {
+        $rows = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop
+        foreach ($row in $rows) {
+            $id = [int]$row.IDProcess
+            if ($id -gt 0 -and $null -ne $row.WorkingSetPrivate) {
+                $memory[$id] = [double]$row.WorkingSetPrivate
             }
-        } catch {}
+        }
+    } catch {
+        foreach ($p in (Get-Process)) {
+            try { $memory[$p.Id] = [double]$p.WorkingSet64 } catch {}
+        }
+        return $memory
     }
-    $top = @($items | Sort-Object CPU -Descending | Select-Object -First 5)
-    if ($top.Count -eq 0) { return 'Collecting process data...' }
-    return (($top | ForEach-Object { "$($_.Name) $($_.CPU)%" }) -join ' | ')
+    return $memory
 }
 
 function Get-HealthStatus([double]$Cpu, [double]$Ram, [double]$Disk) {
@@ -106,10 +82,22 @@ function Get-HealthStatus([double]$Cpu, [double]$Ram, [double]$Disk) {
 
 $previousCpu = Get-ProcessCpuSnapshot
 $lastSample = Get-Date
+$logicalCpuCount = [math]::Max(1, [double](Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors)
 $script:UserRequestedExit = $false
+$script:RefreshCount = 0
+$script:PreviousFrameHeight = 0
+
+# Use Alternate Screen Buffer (like vim/htop) to prevent scrolling and blinking
+$UseAltScreen = -not [Console]::IsOutputRedirected
+if ($UseAltScreen) {
+    [Console]::Write("$e[?1049h") # Enter Alternate Screen
+    [Console]::Write("$e[?25l")   # Hide Cursor
+    [Console]::Clear()
+}
 
 try {
     while ($true) {
+        $script:RefreshCount++
         $now = Get-Date
         $elapsed = [math]::Max([double]1.0, [double](($now - $lastSample).TotalSeconds))
         $cpu = 0.0
@@ -125,11 +113,17 @@ try {
         $ramTotalGB = [math]::Round($ramTotal / 1GB, 1)
         $ramAvailGB = [math]::Round($ramFree / 1GB, 1)
 
-        $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
-        $diskUsedGB = [math]::Round(($disk.Size - $disk.FreeSpace) / 1GB, 1)
-        $diskTotalGB = [math]::Round($disk.Size / 1GB, 1)
-        $diskFreeGB = [math]::Round($disk.FreeSpace / 1GB, 1)
-        $diskPct = if ($disk.Size -gt 0) { [math]::Round((($disk.Size - $disk.FreeSpace) / $disk.Size) * 100, 1) } else { 0 }
+        $fixedDisks = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object { $_.Size -gt 0 })
+        $systemDisk = $fixedDisks | Where-Object { $_.DeviceID -eq $env:SystemDrive } | Select-Object -First 1
+        if (-not $systemDisk -and $fixedDisks.Count -gt 0) { $systemDisk = $fixedDisks[0] }
+        $diskPct = if ($systemDisk -and [double]$systemDisk.Size -gt 0) { [math]::Round((([double]$systemDisk.Size - [double]$systemDisk.FreeSpace) / [double]$systemDisk.Size) * 100, 1) } else { 0 }
+        $storageRows = @($fixedDisks | ForEach-Object {
+            $used = [math]::Round(([double]$_.Size - [double]$_.FreeSpace) / 1GB, 1)
+            $total = [math]::Round([double]$_.Size / 1GB, 1)
+            $free = [math]::Round([double]$_.FreeSpace / 1GB, 1)
+            $pct = if ([double]$_.Size -gt 0) { [math]::Round((([double]$_.Size - [double]$_.FreeSpace) / [double]$_.Size) * 100, 1) } else { 0 }
+            [pscustomobject]@{ Drive=$_.DeviceID; Used=$used; Free=$free; Total=$total; Percent=$pct }
+        })
 
         $page = Get-CimInstance Win32_PageFileUsage | Measure-Object -Property CurrentUsage -Sum
         $pageUsed = if ($page.Sum) { [math]::Round($page.Sum, 0) } else { 0 }
@@ -137,79 +131,156 @@ try {
         $pageTotalMB = if ($pageTotal.Sum) { [math]::Round($pageTotal.Sum, 0) } else { 'N/A' }
 
         $wifi = Get-WifiInfo
-        $latency = Get-NetworkLatency
         $battery = Get-BatteryInfo
-        $temperature = Get-TemperatureInfo
         $processes = @(Get-Process)
-        $topRam = @($processes | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 | ForEach-Object { "$($_.ProcessName) $([math]::Round($_.WorkingSet64 / 1MB)) MB" }) -join ' | '
+        $privateWorkingSet = Get-PrivateWorkingSetByPid
         $afterCpu = Get-ProcessCpuSnapshot
-        $topCpu = Get-TopCpuProcesses $previousCpu $afterCpu $elapsed
-        $abnormal = @($processes | Where-Object { $_.Responding -eq $false }).Count
+        
+        $unresponsiveApps = @($processes | Where-Object {
+            try { $_.MainWindowHandle -ne 0 -and $_.Responding -eq $false } catch { $false }
+        })
+        $abnormal = $unresponsiveApps.Count
         $uptime = (New-TimeSpan -Start $os.LastBootUpTime -End $now)
         $uptimeText = '{0}d {1}h {2}m' -f [math]::Floor($uptime.TotalDays), $uptime.Hours, $uptime.Minutes
+        
+        $groupedProcesses = @(
+            $processes | Group-Object ProcessName | ForEach-Object {
+                $group = $_
+                $ramBytes = 0.0
+                foreach ($item in $group.Group) {
+                    if ($privateWorkingSet.ContainsKey($item.Id)) { $ramBytes += [double]$privateWorkingSet[$item.Id] }
+                }
+                $ramPercent = if ($ramTotal -gt 0) { [math]::Round(($ramBytes / $ramTotal) * 100, 2) } else { 0 }
+                [pscustomobject]@{
+                    Name = $group.Name
+                    Instances = $group.Count
+                    RAM = [math]::Round($ramBytes / 1MB, 1)
+                    RAMPercent = $ramPercent
+                }
+            } | Where-Object { $_.RAMPercent -ge $HighProcessRamPercent } | Sort-Object RAM -Descending | Select-Object -First 5
+        )
         $health = Get-HealthStatus $cpu $ramPct $diskPct
 
-        Clear-Host
-        Write-Host '===============================================================' -ForegroundColor DarkGray
-        Write-Host '                 SYSTEM HEALTH MONITOR 2.2' -ForegroundColor Cyan
-        Write-Host '===============================================================' -ForegroundColor DarkGray
-        Write-Host (" Host       : {0}" -f $env:COMPUTERNAME)
-        Write-Host (" System     : {0} (Build {1})" -f $os.Caption, $os.BuildNumber)
-        Write-Host (" Date/Time  : {0}" -f $now.ToString('yyyy-MM-dd HH:mm:ss'))
-        Write-Host (" Uptime     : {0}" -f $uptimeText)
-        $healthColor = if ($health -eq 'HEALTHY') { 'Green' } elseif ($health -eq 'WARNING') { 'Yellow' } else { 'Red' }
-        Write-Host (" Overall    : {0}" -f $health) -ForegroundColor $healthColor
-        Write-Host ''
-        Write-Host ' SYSTEM PERFORMANCE' -ForegroundColor Cyan
-        Write-Host '---------------------------------------------------------------' -ForegroundColor DarkGray
-        $cpuColor = if ($cpu -ge 90) {'Red'} elseif ($cpu -ge 75) {'Yellow'} else {'Green'}
-        $ramColor = if ($ramPct -ge 95) {'Red'} elseif ($ramPct -ge 85) {'Yellow'} else {'Green'}
-        $diskColor = if ($diskPct -ge 95) {'Red'} elseif ($diskPct -ge 85) {'Yellow'} else {'Green'}
-        Write-Host (" CPU Usage  : {0}%" -f $cpu) -ForegroundColor $cpuColor
-        Write-Host (" RAM        : {0} / {1} GB used ({2}%), {3} GB available" -f $ramUsedGB,$ramTotalGB,$ramPct,$ramAvailGB) -ForegroundColor $ramColor
-        Write-Host (" Page file  : {0} MB used / {1} MB configured" -f $pageUsed,$pageTotalMB)
-        Write-Host (" Disk (C:)  : {0} / {1} GB used ({2}%), {3} GB available" -f $diskUsedGB,$diskTotalGB,$diskPct,$diskFreeGB) -ForegroundColor $diskColor
-        Write-Host (" System Temp: {0}" -f $temperature)
-        Write-Host (" Battery    : {0}" -f $battery)
-        Write-Host ''
-        Write-Host ' NETWORK' -ForegroundColor Cyan
-        Write-Host '---------------------------------------------------------------' -ForegroundColor DarkGray
-        Write-Host (" Wi-Fi      : {0}" -f $wifi)
-        Write-Host (" Latency    : {0}" -f $latency)
-        Write-Host ''
-        Write-Host ' PROCESSES' -ForegroundColor Cyan
-        Write-Host '---------------------------------------------------------------' -ForegroundColor DarkGray
-        Write-Host (" Running    : {0}" -f $processes.Count)
-        Write-Host (" Unresponsive: {0}" -f $abnormal)
-        Write-Host (" Top RAM    : {0}" -f $topRam)
-        Write-Host (" Top CPU    : {0}" -f $topCpu)
-        Write-Host ''
-        Write-Host '---------------------------------------------------------------' -ForegroundColor DarkGray
-        Write-Host ' Live monitoring active | Refresh: 2 seconds | Press Q to quit' -ForegroundColor Yellow
+        $frame = New-Object 'System.Collections.Generic.List[string]'
+        $frame.Add('================================================================')
+        $frame.Add(' SYSTEM OVERVIEW')
+        $frame.Add('================================================================')
+        $frame.Add((' Host      : {0}' -f $env:COMPUTERNAME))
+        $frame.Add((' OS        : {0} (Build {1})' -f $os.Caption, $os.BuildNumber))
+        $frame.Add((' Time      : {0}  |  Uptime: {1}' -f $now.ToString('yyyy-MM-dd HH:mm:ss'), $uptimeText))
+        $frame.Add((' Refresh   : #{0} | Updated every {1}s' -f $script:RefreshCount, ($RefreshMilliseconds / 1000)))
+        $frame.Add((' Status    : {0}' -f $health))
+        $frame.Add('')
+        $frame.Add('----------------------------------------------------------------')
+        $frame.Add(' VITALS')
+        $frame.Add('----------------------------------------------------------------')
+        $frame.Add((' CPU Usage : {0}%' -f $cpu))
+        $frame.Add((' RAM       : {0} / {1} GB used ({2}%) | {3} GB free' -f $ramUsedGB, $ramTotalGB, $ramPct, $ramAvailGB))
+        $frame.Add((' Page File : {0} MB used / {1} MB configured' -f $pageUsed, $pageTotalMB))
+        $frame.Add((' Battery   : {0}' -f $battery))
+        $frame.Add('')
+        $frame.Add('----------------------------------------------------------------')
+        $frame.Add(' STORAGE & NETWORK')
+        $frame.Add('----------------------------------------------------------------')
+        if ($storageRows.Count -gt 0) {
+            $frame.Add((' {0,-8} {1,11} {2,11} {3,11} {4,8}' -f 'DRIVE','USED (GB)','FREE (GB)','TOTAL (GB)','USED %'))
+            foreach ($drive in $storageRows) {
+                $frame.Add((' {0,-8} {1,11:N1} {2,11:N1} {3,11:N1} {4,7:N1}%' -f $drive.Drive,$drive.Used,$drive.Free,$drive.Total,$drive.Percent))
+            }
+        } else { $frame.Add(' No fixed storage drives detected.') }
+        $frame.Add((' Wi-Fi     : {0}' -f $wifi))
+        $frame.Add('')
+        $frame.Add('================================================================')
+        $frame.Add(' HIGH MEMORY PROCESSES')
+        $frame.Add('================================================================')
+        $frame.Add((' Processes : {0} running | Unresponsive apps: {1}' -f $processes.Count, $abnormal))
+        # Updated Headers Here
+        $frame.Add((' {0,-22} {1,9} {2,14} {3,9}' -f 'PROCESS','INSTANCES','RAM','PERCENT'))
+        $frame.Add(' ' + ('-' * 62))
+        if ($groupedProcesses.Count -eq 0) {
+            $frame.Add((' No process groups meet the {0:N1}% RAM threshold.' -f $HighProcessRamPercent))
+        } else {
+            foreach ($process in $groupedProcesses) {
+                $procName = if ($process.Name.Length -gt 24) { $process.Name.Substring(0,21) + '...' } else { $process.Name }
+                $frame.Add((' {0,-22} {1,9} {2,14:N1} {3,8:N2}%' -f $procName,$process.Instances,$process.RAM,$process.RAMPercent))
+            }
+        }
+        $frame.Add('================================================================')
+        $frame.Add((' LIVE | Refresh: {0}s | Press Q to quit' -f ($RefreshMilliseconds / 1000)))
+
+        try {
+            $raw = $Host.UI.RawUI
+            $width = [Math]::Max(40, [int]$raw.WindowSize.Width)
+            $height = [int]$raw.WindowSize.Height
+            
+            $linesToDraw = [Math]::Min($frame.Count, $height - 1)
+            $maxLines = [Math]::Max($script:PreviousFrameHeight, $linesToDraw)
+            $sb = New-Object System.Text.StringBuilder
+            
+            [Console]::SetCursorPosition(0, 0)
+            
+            for ($row = 0; $row -lt $maxLines; $row++) {
+                $line = if ($row -lt $linesToDraw) { [string]$frame[$row] } else { '' }
+                if ($line.Length -ge $width) { $line = $line.Substring(0, $width - 1) }
+                
+                $padded = $line.PadRight($width - 1)
+                
+                # --- Apply Colors Based on Content ---
+                if ($padded -match '^=+$') {
+                    [void]$sb.Append("$C_Cyan$padded$C_Reset")
+                }
+                elseif ($padded -match '^-+$') {
+                    [void]$sb.Append("$C_Gray$padded$C_Reset")
+                }
+                elseif ($padded -match ' (SYSTEM OVERVIEW|VITALS|STORAGE & NETWORK|HIGH MEMORY PROCESSES)$') {
+                    [void]$sb.Append("$C_Cyan$padded$C_Reset")
+                }
+                elseif ($padded -match 'DRIVE\s+USED \(GB\)|PROCESS\s+INSTANCES') {
+                    [void]$sb.Append("$C_Yellow$padded$C_Reset")
+                }
+                elseif ($padded -match 'Status\s+:\s+HEALTHY') {
+                    [void]$sb.Append("$C_Green$padded$C_Reset")
+                }
+                elseif ($padded -match 'Status\s+:\s+(WARNING|CRITICAL)') {
+                    [void]$sb.Append("$C_Red$padded$C_Reset")
+                }
+                else {
+                    [void]$sb.Append($padded)
+                }
+                
+                if ($row -lt ($maxLines - 1) -and $row -lt ($height - 1)) {
+                    [void]$sb.Append("`n")
+                }
+            }
+            
+            # Single fast write
+            [Console]::Write($sb.ToString())
+            $script:PreviousFrameHeight = $linesToDraw
+            
+        } catch {
+            Write-Host ($frame -join [Environment]::NewLine)
+        }
 
         $previousCpu = $afterCpu
-        $lastSample = $now
-        for ($i = 0; $i -lt ($RefreshSeconds * 10); $i++) {
-            # Use the PowerShell host keyboard interface. It is more reliable when
-            # the script is launched from CMD with powershell.exe -File.
+        $lastSample = Get-Date
+        $waitUntil = (Get-Date).AddMilliseconds($RefreshMilliseconds)
+        while ((Get-Date) -lt $waitUntil) {
             try {
-                if ($Host.UI.RawUI.KeyAvailable) {
-                    $key = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
-                    if ($key.Character -match '[qQ]' -or $key.VirtualKeyCode -eq 81) {
+                if ([Console]::KeyAvailable) {
+                    $pressed = [Console]::ReadKey($true)
+                    if ($pressed.Key -eq [ConsoleKey]::Q) {
                         $script:UserRequestedExit = $true
                         break
                     }
                 }
-            } catch {
-                # If the host cannot poll keys, keep monitoring rather than exit.
-            }
+            } catch {}
             Start-Sleep -Milliseconds 100
         }
         if ($script:UserRequestedExit) { break }
     }
 }
 catch {
-    Clear-Host
+    Write-Host ''
     Write-Host 'SYSTEM HEALTH MONITOR ERROR' -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor Yellow
     Write-Host ''
@@ -217,8 +288,13 @@ catch {
     [void](Read-Host 'Press ENTER to close')
 }
 finally {
+    if ($UseAltScreen) {
+        [Console]::Write("$e[?25h")   # Show Cursor
+        [Console]::Write("$e[?1049l") # Exit Alternate Screen
+    }
+    
     if ($script:UserRequestedExit) {
-        Clear-Host
+        Write-Host ''
         Write-Host 'System Health Monitor stopped.' -ForegroundColor Cyan
     }
 }
