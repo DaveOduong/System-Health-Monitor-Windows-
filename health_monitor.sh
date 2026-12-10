@@ -4,9 +4,10 @@
 # =============================================================================
 # Collects system information, resource usage, top processes, abnormal
 # processes, drivers, services and network status, compares them with
-# thresholds, prints a report and appends a one-line summary to a log file.
+# thresholds, and displays a live terminal dashboard.
 #
 # Read-only: it never changes anything on the system and needs no root.
+# No report or log files are created.
 #
 # Exit codes:  0 = HEALTHY   1 = WARNING   2 = CRITICAL   3 = script/usage error
 # Requires:    Bash 4.0+, Linux (/proc), standard tools (ps, free, df, awk, ...)
@@ -15,15 +16,14 @@
 #   chmod +x health_monitor.sh
 #   ./health_monitor.sh --once            one check
 #   ./health_monitor.sh                   interactive menu
-#   ./health_monitor.sh -i 30 -n 10       every 30 s, 10 times (Ctrl+C stops)
+#   ./health_monitor.sh -i 2              refresh every 2 seconds (Ctrl+C stops)
 #   ./health_monitor.sh -t CPU_WARN=50    change a threshold for this run
 #   ./health_monitor.sh --help
-# Thresholds are set in section 1 below. The log is health_monitor.log next to
-# this script (change with -l).
+# Thresholds are set in section 1 below. An optional thresholds.conf can override them.
 # Optional:    lspci (drivers), systemctl (services), dmesg (kernel errors)
 # =============================================================================
 
-VERSION="2.0"
+VERSION="2.1"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # -----------------------------------------------------------------------------
@@ -45,7 +45,6 @@ DNS_TEST_HOST="example.com"
 SAMPLE_SECS=1                                   # CPU/process sampling window
 CONFIG_FILE="$SCRIPT_DIR/thresholds.conf"   # optional; ignored if missing
 CONFIG_EXPLICIT=0
-LOG_FILE="$SCRIPT_DIR/health_monitor.log"
 
 # -----------------------------------------------------------------------------
 # 2. GLOBAL STATE
@@ -98,9 +97,8 @@ System Health Monitor $VERSION (Linux)
 Usage: $(basename "$0") [options]
 
   -o, --once            Run one check and exit
-  -i, --interval SEC    Repeat the check every SEC seconds (minimum 5)
-  -n, --count N         Stop after N checks (use with --interval)
-  -l, --log FILE        Log file   (default: $LOG_FILE)
+  -i, --interval SEC    Refresh the dashboard every SEC seconds (minimum 2)
+  -n, --count N         Stop after N refreshes (use with --interval)
   -c, --config FILE     Optional KEY=VALUE settings file
   -t, --set KEY=VALUE   Override one setting, e.g. -t CPU_WARN=50 (repeatable)
   -h, --help            Show this help
@@ -539,19 +537,6 @@ display_report() {
     echo "$bar"
 }
 
-write_log() {
-    local status_text issue
-    case $OVERALL in 0) status_text="HEALTHY" ;; 1) status_text="WARNING" ;; *) status_text="CRITICAL" ;; esac
-    mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
-    {
-        printf '%s | %s | OS=Linux | CPU=%s%% | LOAD=%s | RAM=%s%% | SWAP=%s | DISK=%s%% | TEMP=%s | NET=%s | ABNORMAL=%s | STATUS=%s\n' \
-            "$NOW" "$HOST_NAME" "$CPU_PCT" "$LOAD_PER_CORE" "$MEM_PCT" "$SWAP_PCT" "$DISK_PCT" \
-            "$TEMP_C" "$NET_STATUS" "${#ABNORMAL[@]}" "$status_text"
-        for issue in "${ISSUES[@]}"; do printf 'WARN: [%s] %s\n' "$NOW" "$issue"; done
-    } 2>/dev/null >> "$LOG_FILE" || { log_error "cannot write to log file: $LOG_FILE"; return 1; }
-    echo "  Logged to  : $LOG_FILE"
-}
-
 # -----------------------------------------------------------------------------
 # 8. RUNNING: single check, repeat loop, menu
 # -----------------------------------------------------------------------------
@@ -560,7 +545,6 @@ run_check() {
     collect_all
     run_evaluation
     display_report
-    write_log
     LAST_STATUS=$OVERALL
 }
 
@@ -568,8 +552,9 @@ run_loop() {   # run_loop INTERVAL [MAX_CHECKS]
     local interval=$1 max=${2:-0} n=0
     STOP=0
     trap 'STOP=1' INT
-    echo "Monitoring every ${interval}s${max:+ ($max checks max)} - press Ctrl+C to stop."
+    echo "Live dashboard: refresh every ${interval}s - press Ctrl+C to stop."
     while (( STOP == 0 )); do
+        [[ -t 1 ]] && clear
         run_check
         n=$((n + 1))
         (( max > 0 && n >= max )) && break
@@ -586,20 +571,18 @@ show_menu() {
     while true; do
         echo
         echo "${BOLD}System Health Monitor $VERSION${RESET}"
-        echo "  1) Run a check now"
-        echo "  2) Run continuously"
-        echo "  3) View recent log entries"
-        echo "  4) Quit"
-        read -r -p "Choose [1-4]: " choice || break
+        echo "  1) Check system once"
+        echo "  2) Open live dashboard"
+        echo "  3) Quit"
+        read -r -p "Choose [1-3]: " choice || break
         case $choice in
             1) run_check ;;
-            2) read -r -p "Interval in seconds [10]: " iv
-               iv=${iv:-10}
-               if [[ $iv =~ ^[0-9]+$ ]] && (( iv >= 5 )); then run_loop "$iv" 0
-               else echo "Please enter a whole number of 5 or more." ; fi ;;
-            3) if [[ -r $LOG_FILE ]]; then tail -n 10 "$LOG_FILE"; else echo "No log entries yet."; fi ;;
-            4|q|Q) break ;;
-            *) echo "Invalid choice - enter 1, 2, 3 or 4." ;;
+            2) read -r -p "Refresh interval in seconds [2]: " iv
+               iv=${iv:-2}
+               if [[ $iv =~ ^[0-9]+$ ]] && (( iv >= 2 )); then run_loop "$iv" 0
+               else echo "Please enter a whole number of 2 or more." ; fi ;;
+            3|q|Q) break ;;
+            *) echo "Invalid choice - enter 1, 2, or 3." ;;
         esac
     done
 }
@@ -615,7 +598,6 @@ parse_args() {
             -o|--once)     MODE="once" ;;
             -i|--interval) need_value "$1" $#; INTERVAL=$2; shift ;;
             -n|--count)    need_value "$1" $#; COUNT=$2; shift ;;
-            -l|--log)      need_value "$1" $#; LOG_FILE=$2; shift ;;
             -c|--config)   need_value "$1" $#; CONFIG_FILE=$2; CONFIG_EXPLICIT=1; shift ;;
             -t|--set)      need_value "$1" $#; CLI_SETTINGS+=("$2"); shift ;;
             -h|--help)     usage; exit 0 ;;
@@ -625,8 +607,8 @@ parse_args() {
     done
 
     if [[ -n $INTERVAL ]]; then
-        if ! [[ $INTERVAL =~ ^[0-9]+$ ]] || (( INTERVAL < 5 )); then
-            log_error "--interval must be a whole number of 5 or more"; exit 3
+        if ! [[ $INTERVAL =~ ^[0-9]+$ ]] || (( INTERVAL < 2 )); then
+            log_error "--interval must be a whole number of 2 or more"; exit 3
         fi
         MODE="loop"
     fi
