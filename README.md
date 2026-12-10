@@ -20,7 +20,6 @@ A cross-platform system monitoring tool that checks computer performance, identi
 ### Files
 - `health_monitor.sh` – Linux implementation.
 - `health_monitor.ps1` – Windows implementation.
-- `thresholds.conf` – Optional configuration file for custom monitoring thresholds.
 
 ### Running
 
