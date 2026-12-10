@@ -1,4 +1,4 @@
-# System Health Monitor(using Windows)
+# System Health Monitor (using Windows)
 
 A PowerShell tool that displays real-time Windows system information and resource usage.
 <img width="439" height="532" alt="image" src="https://github.com/user-attachments/assets/20495593-407f-4e32-bd2b-7e1fce679595" />
