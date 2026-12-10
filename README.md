@@ -1,7 +1,7 @@
 # System Health Monitor
 
 A PowerShell tool that displays real-time Windows system information and resource usage.
-<img width="939" height="1032" alt="image" src="https://github.com/user-attachments/assets/20495593-407f-4e32-bd2b-7e1fce679595" />
+<img width="439" height="532" alt="image" src="https://github.com/user-attachments/assets/20495593-407f-4e32-bd2b-7e1fce679595" />
 
 
 ### Features
