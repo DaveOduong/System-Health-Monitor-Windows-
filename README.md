@@ -1,46 +1,29 @@
 # System Health Monitor
 
-A Windows system monitoring tool that displays real-time computer health and performance information in an interactive terminal dashboard.
+A PowerShell tool that displays real-time Windows system information and resource usage.
+<img width="939" height="1032" alt="image" src="https://github.com/user-attachments/assets/20495593-407f-4e32-bd2b-7e1fce679595" />
+
 
 ### Features
-- **CPU:** Processor usage.
-- **Memory:** RAM and page file usage.
-- **Storage:** Disk space and availability.
-- **Temperature:** CPU and GPU temperatures where supported.
-- **Battery:** Charge level, power status and estimated battery health.
-- **Network:** Wi-Fi name, frequency band, signal strength, latency and packet loss.
-- **Processes:** Running processes, top CPU and memory consumers, and unresponsive processes.
-- **System:** Operating system, uptime and overall health status.
+- CPU and RAM usage
+- Disk and page file monitoring
+- Battery and Wi-Fi information
+- System uptime and health status
+- High-memory process detection
+- Unresponsive application detection
+- Automatic dashboard refresh every 2 seconds
 
 ### Technologies
-- PowerShell 5.1+ / PowerShell 7+
-- Windows Management Instrumentation (WMI/CIM)
+- PowerShell 5.1+
+- WMI/CIM
 - Windows Performance Counters
-- Built-in Windows networking utilities
+- `netsh`
 
-### Requirements
-- Windows 10 or Windows 11.
-- PowerShell 5.1 or later.
-- Internet connection for external network latency testing.
-
-### Running from Command Prompt (CMD)
-
-If the script is saved in your Downloads folder, open CMD and enter:
-
+### Run from CMD
 ```cmd
-powershell -ExecutionPolicy Bypass -File "%USERPROFILE%\Downloads\health_monitor.ps1"
-
+powershell -ExecutionPolicy Bypass -File "health_monitor.ps1"
 ```
-<img width="712" height="437" alt="image" src="https://github.com/user-attachments/assets/7595b321-2b8d-463f-b831-c2c6e1f6a977" />
 
+### Controls
+- Press `Q` to exit.
 
-### Dashboard Controls
-- Press **Q** to stop monitoring.
-- Dashboard refreshes automatically every 2 seconds.
-- No numbered menus or manual refresh required.
-
-### Additional Notes
-- Read-only monitoring; does not intentionally modify system settings.
-- No automatic report or log files are generated.
-- CPU/GPU temperatures and battery health depend on hardware and Windows sensor availability.
-- Some hardware information may display as N/A when unsupported.
