@@ -5,8 +5,8 @@
 .DESCRIPTION
     Collects system information, CPU/RAM/page-file/disk usage, top processes,
     abnormal processes, drivers, failed services and network status. Compares
-    them with the thresholds in config\thresholds.conf, prints a report with an
-    overall status and appends a one-line summary to a log file.
+    them with the configured thresholds, and displays a live terminal dashboard.
+    No report or log files are created.
 
     Read-only: nothing on the system is changed. Run as a normal user; a few
     checks (temperature) may show N/A unless PowerShell is run as Administrator.
@@ -17,13 +17,10 @@
     Run one check and exit.
 
 .PARAMETER Interval
-    Repeat the check every N seconds (5 or more). Press Q to stop.
+    Refresh the dashboard every N seconds (2 or more). Press Q to stop.
 
 .PARAMETER Count
-    Stop after N checks (use together with -Interval).
-
-.PARAMETER LogFile
-    Log file path. Default: health_monitor.log next to this script
+    Stop after N refreshes (use together with -Interval).
 
 .PARAMETER ConfigFile
     Optional KEY=VALUE settings file (thresholds are also built into this script)
@@ -41,8 +38,7 @@
     .\health_monitor.ps1 -Interval 30 -Count 10 -Threshold @{ CPU_WARN = 60 }
 
 .NOTES
-    Single file - nothing else is needed. Thresholds are set in section 1 below;
-    the log is health_monitor.log next to this script (change with -LogFile).
+    Single file - nothing else is needed. Thresholds are set in section 1 below.
     If scripts are blocked:  powershell -ExecutionPolicy Bypass -File .\health_monitor.ps1 -Once
     With no -Once/-Interval in an interactive console, a menu is shown.
 #>
@@ -51,7 +47,6 @@ param(
     [switch]$Once,
     [int]$Interval = 0,
     [int]$Count = 0,
-    [string]$LogFile,
     [string]$ConfigFile,
     [hashtable]$Threshold = @{},
     [switch]$NoColor
@@ -59,9 +54,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:ConfigExplicit = [bool]$ConfigFile
-$Version = '2.0'
+$Version = '2.1'
 if (-not $ConfigFile) { $ConfigFile = Join-Path $PSScriptRoot 'thresholds.conf' }
-if (-not $LogFile)    { $LogFile    = Join-Path $PSScriptRoot 'health_monitor.log' }
 $Inv = [Globalization.CultureInfo]::InvariantCulture
 
 # -----------------------------------------------------------------------------
@@ -431,24 +425,6 @@ function Show-Report {
     Write-Host $bar
 }
 
-function Write-Log {
-    param($m)
-    $names = 'HEALTHY', 'WARNING', 'CRITICAL'
-    $f = { param($v, $d = 1) if (Test-Number $v) { Format-Num $v $d } else { 'N/A' } }
-    $line = '{0} | {1} | OS=Windows | CPU={2}% | LOAD={3} | RAM={4}% | SWAP={5} | DISK={6}% | TEMP={7} | NET={8} | ABNORMAL={9} | STATUS={10}' -f `
-        $m.Now, $m.Host, (& $f $m.Cpu), (& $f $m.Load 2), (& $f $m.RamPct), (& $f $m.SwapPct), (& $f $m.DiskPct), `
-        $(if (Test-Number $m.Temp) { "$($m.Temp)C" } else { 'N/A' }), $m.Net, $m.Abnormal.Count, $names[$script:Overall]
-    $lines = @($line) + @($script:Issues | ForEach-Object { "WARN: [$($m.Now)] $_" })
-    try {
-        $dir = Split-Path -Parent $LogFile
-        if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
-        Add-Content -LiteralPath $LogFile -Value $lines -Encoding UTF8
-        Write-Host "  Logged to  : $LogFile"
-    } catch {
-        Write-Warning "cannot write to log file: $LogFile ($($_.Exception.Message))"
-    }
-}
-
 function Invoke-Check {
     $script:Issues.Clear()
     $script:Overall = 0
@@ -477,7 +453,6 @@ function Invoke-Check {
     }
 
     Show-Report $m $lv
-    Write-Log $m
     $script:LastStatus = $script:Overall
 }
 
@@ -504,8 +479,9 @@ function Wait-Interval {
 function Start-Loop {
     param([int]$Seconds, [int]$Max = 0)
     $n = 0
-    Write-Host "Monitoring every ${Seconds}s$(if ($Max) { " ($Max checks max)" }) - press Q to stop."
+    Write-Host "Live dashboard: refresh every ${Seconds}s - press Q to stop."
     do {
+        Clear-Host
         Invoke-Check
         $n++
         if ($Max -gt 0 -and $n -ge $Max) { break }
@@ -517,25 +493,20 @@ function Show-Menu {
     while ($true) {
         Write-Host ''
         Write-Host "System Health Monitor $Version (Windows)"
-        Write-Host '  1) Run a check now'
-        Write-Host '  2) Run continuously'
-        Write-Host '  3) View recent log entries'
-        Write-Host '  4) Quit'
-        $choice = Read-Host 'Choose [1-4]'
+        Write-Host '  1) Check system once'
+        Write-Host '  2) Open live dashboard'
+        Write-Host '  3) Quit'
+        $choice = Read-Host 'Choose [1-3]'
         switch ($choice) {
             '1' { Invoke-Check }
             '2' {
-                $iv = Read-Host 'Interval in seconds [10]'
-                if (-not $iv) { $iv = '10' }
-                if ($iv -match '^\d+$' -and [int]$iv -ge 5) { Start-Loop ([int]$iv) 0 }
-                else { Write-Host 'Please enter a whole number of 5 or more.' }
+                $iv = Read-Host 'Refresh interval in seconds [2]'
+                if (-not $iv) { $iv = '2' }
+                if ($iv -match '^\d+$' -and [int]$iv -ge 2) { Start-Loop ([int]$iv) 0 }
+                else { Write-Host 'Please enter a whole number of 2 or more.' }
             }
-            '3' {
-                if (Test-Path -LiteralPath $LogFile) { Get-Content -LiteralPath $LogFile -Tail 10 }
-                else { Write-Host 'No log entries yet.' }
-            }
-            { $_ -in '4', 'q', 'Q' } { return }
-            default { Write-Host 'Invalid choice - enter 1, 2, 3 or 4.' }
+            { $_ -in '3', 'q', 'Q' } { return }
+            default { Write-Host 'Invalid choice - enter 1, 2, or 3.' }
         }
     }
 }
@@ -547,7 +518,7 @@ function Start-Main {
     if (-not $IsWindows -and $PSVersionTable.PSEdition -eq 'Core') {
         Write-Error 'This script supports Windows only (Linux: use health_monitor.sh).'
     }
-    if ($PSBoundParameters.ContainsKey('Interval') -and $Interval -lt 5) { Write-Error '-Interval must be a whole number of 5 or more' }
+    if ($PSBoundParameters.ContainsKey('Interval') -and $Interval -lt 2) { Write-Error '-Interval must be a whole number of 2 or more' }
     if ($PSBoundParameters.ContainsKey('Count') -and $Count -lt 1)       { Write-Error '-Count must be a whole number of 1 or more' }
     if ($Count -gt 0 -and $Interval -eq 0) { Write-Error '-Count needs -Interval' }
 
