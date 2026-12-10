@@ -1,40 +1,46 @@
 # System Health Monitor
 
-A cross-platform system monitoring tool that checks computer performance, identifies potential problems, and displays results directly in the terminal through an interactive dashboard.
+A Windows system monitoring tool that displays real-time computer health and performance information in an interactive terminal dashboard.
 
 ### Features
-- Monitors CPU, RAM, swap/page file, disk and temperature.
-- Checks network connectivity and DNS.
-- Displays running processes and resource usage.
-- Detects abnormal processes and excessive resource consumption.
-- Checks device drivers, system errors and failed services.
-- Identifies system health as **HEALTHY**, **WARNING** or **CRITICAL**.
-- Supports one-time checks and automatic live monitoring.
-- Allows customizable warning and critical thresholds.
+- **CPU:** Processor usage.
+- **Memory:** RAM and page file usage.
+- **Storage:** Disk space and availability.
+- **Temperature:** CPU and GPU temperatures where supported.
+- **Battery:** Charge level, power status and estimated battery health.
+- **Network:** Wi-Fi name, frequency band, signal strength, latency and packet loss.
+- **Processes:** Running processes, top CPU and memory consumers, and unresponsive processes.
+- **System:** Operating system, uptime and overall health status.
 
 ### Technologies
-- **Linux:** Bash 4.0+
-- **Windows:** PowerShell 5.1+ / PowerShell 7+
-- Uses built-in operating system utilities and management interfaces.
+- PowerShell 5.1+ / PowerShell 7+
+- Windows Management Instrumentation (WMI/CIM)
+- Windows Performance Counters
+- Built-in Windows networking utilities
 
-### Files
-- `health_monitor.sh` – Linux implementation.
-- `health_monitor.ps1` – Windows implementation.
+### Requirements
+- Windows 10 or Windows 11.
+- PowerShell 5.1 or later.
+- Internet connection for external network latency testing.
 
-### Running
+### Running from Command Prompt (CMD)
 
-**Linux**
-```bash
-chmod +x health_monitor.sh
-./health_monitor.sh
+If the script is saved in your Downloads folder, open CMD and enter:
+
+```cmd
+powershell -ExecutionPolicy Bypass -File "%USERPROFILE%\Downloads\health_monitor.ps1"
+
 ```
+<img width="712" height="437" alt="image" src="https://github.com/user-attachments/assets/7595b321-2b8d-463f-b831-c2c6e1f6a977" />
 
-**Windows**
-```powershell
-.\health_monitor.ps1
-```
 
-Both versions provide an interactive menu for one-time checks and live monitoring.
+### Dashboard Controls
+- Press **Q** to stop monitoring.
+- Dashboard refreshes automatically every 2 seconds.
+- No numbered menus or manual refresh required.
 
-### Safety
-Read-only monitoring. Does not modify system settings or automatically generate reports or log files. Some checks may be unavailable depending on system permissions or hardware support.
+### Additional Notes
+- Read-only monitoring; does not intentionally modify system settings.
+- No automatic report or log files are generated.
+- CPU/GPU temperatures and battery health depend on hardware and Windows sensor availability.
+- Some hardware information may display as N/A when unsupported.
